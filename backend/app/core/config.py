@@ -2,7 +2,7 @@
 
 from pathlib import Path
 from typing import Any, List, Optional, Union
-from pydantic import AnyHttpUrl, field_validator
+from pydantic import AnyHttpUrl, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -143,6 +143,47 @@ class Settings(BaseSettings):
                 f"'cuda' and 'auto' are explicitly rejected for claim verification."
             )
         return clean
+
+    # Cross-Document Contradiction Detection Settings (Phase 6.2)
+    # Note: similarity and NLI thresholds are provisional pending controlled dataset evaluation.
+    ENABLE_CONTRADICTION_DETECTION: bool = True
+    CONTRADICTION_CHUNK_SIMILARITY_THRESHOLD: float = 0.62
+    CONTRADICTION_STATEMENT_SIMILARITY_THRESHOLD: float = 0.55
+    CONTRADICTION_MAX_CHUNK_PAIRS_PER_DOC: int = 100
+    CONTRADICTION_NLI_THRESHOLD: float = 0.60
+    CONTRADICTION_ASYMMETRIC_FLOOR: float = 0.35
+    CONTRADICTION_MAX_STATEMENT_PAIRS: int = 500
+
+    @field_validator(
+        "CONTRADICTION_CHUNK_SIMILARITY_THRESHOLD",
+        "CONTRADICTION_STATEMENT_SIMILARITY_THRESHOLD",
+        "CONTRADICTION_NLI_THRESHOLD",
+        "CONTRADICTION_ASYMMETRIC_FLOOR",
+    )
+    @classmethod
+    def validate_contradiction_unit_thresholds(cls, v: float) -> float:
+        if not (0.0 <= v <= 1.0):
+            raise ValueError(f"Contradiction threshold must be between 0.0 and 1.0 inclusive, got {v}")
+        return v
+
+    @field_validator(
+        "CONTRADICTION_MAX_CHUNK_PAIRS_PER_DOC",
+        "CONTRADICTION_MAX_STATEMENT_PAIRS",
+    )
+    @classmethod
+    def validate_contradiction_positive_caps(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError(f"Contradiction capacity setting must be >= 1, got {v}")
+        return v
+
+    @model_validator(mode="after")
+    def validate_contradiction_threshold_order(self) -> "Settings":
+        if self.CONTRADICTION_ASYMMETRIC_FLOOR > self.CONTRADICTION_NLI_THRESHOLD:
+            raise ValueError(
+                f"CONTRADICTION_ASYMMETRIC_FLOOR ({self.CONTRADICTION_ASYMMETRIC_FLOOR}) must be <= "
+                f"CONTRADICTION_NLI_THRESHOLD ({self.CONTRADICTION_NLI_THRESHOLD})."
+            )
+        return self
 
 
 

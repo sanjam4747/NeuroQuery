@@ -1,6 +1,8 @@
 """Integration tests for Assistant / RAG API endpoints."""
 
 import uuid
+from unittest.mock import MagicMock, patch
+import numpy as np
 import pytest
 from httpx import AsyncClient, ASGITransport
 from app.main import app
@@ -8,14 +10,34 @@ from app.models.chunk import Chunk
 from app.models.document import Document
 from app.services.llm.factory import set_default_llm_provider
 from app.services.llm.mock_provider import MockLLMProvider
+from app.services.rag.semantic_verifier import (
+    ClaimVerifierService,
+    NLIClassIndexMap,
+    NLIServiceStatus,
+)
 
 
 @pytest.fixture(autouse=True)
 def setup_mock_llm():
-    """Ensure tests run with MockLLMProvider by default."""
+    """Ensure tests run with MockLLMProvider and a mocked NLI verifier by default."""
     provider = MockLLMProvider(model_name="mock-assistant-test")
     set_default_llm_provider(provider)
-    yield provider
+
+    mock_verifier = ClaimVerifierService()
+    mock_verifier._status = NLIServiceStatus.READY
+    mock_verifier._device = "cpu"
+    mock_verifier._class_map = NLIClassIndexMap(contradiction_idx=0, entailment_idx=1, neutral_idx=2)
+    mock_tok = MagicMock()
+    mock_tok.return_value = {"input_ids": [1, 2, 3], "offset_mapping": [(0, 4), (5, 9), (10, 14)]}
+    mock_tok.encode.return_value = [1, 2, 3]
+    mock_verifier._tokenizer = mock_tok
+    mock_model = MagicMock()
+    mock_model.predict.return_value = np.array([[0.05, 0.90, 0.05]], dtype=np.float32)
+    mock_verifier._model = mock_model
+
+    with patch("app.services.rag.orchestrator.get_claim_verifier_service", return_value=mock_verifier):
+        yield provider
+
     set_default_llm_provider(None)
 
 

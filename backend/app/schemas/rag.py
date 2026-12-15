@@ -95,6 +95,77 @@ class RAGGenerationMetadata(BaseModel):
     generation_latency_ms: float
 
 
+class VerifiedEvidencePassage(BaseModel):
+    """Specific evidence passage segment, raw NLI scores, and full provenance."""
+
+    premise: str
+    entailment_score: float
+    contradiction_score: float
+    neutral_score: float
+    chunk_id: Optional[uuid.UUID] = None
+    document_id: Optional[uuid.UUID] = None
+    filename: Optional[str] = None
+    segment_index: int = 0
+    total_segments: int = 1
+    char_start: Optional[int] = None
+    char_end: Optional[int] = None
+    page_start: Optional[int] = None
+    page_end: Optional[int] = None
+    metadata_json: Optional[Dict[str, Any]] = None
+
+
+class ClaimContextDivergence(BaseModel):
+    """Contextual divergence markers detected between conflicting evidence passages."""
+
+    detected: bool
+    differing_categories: List[str] = Field(default_factory=list)
+    support_markers: Dict[str, Any] = Field(default_factory=dict)
+    contradiction_markers: Dict[str, Any] = Field(default_factory=dict)
+    differences: Dict[str, Any] = Field(default_factory=dict)
+    note: Optional[str] = None
+
+
+class RAGClaimVerificationItem(BaseModel):
+    """Claim-level NLI semantic verification result exposed in the RAG API response."""
+
+    claim_id: Optional[str] = None
+    claim_text: str
+    status: str = Field(
+        ...,
+        description="One of: entailed, contradicted, conflicting_evidence, neutral, insufficient_evidence, unverified",
+    )
+    max_support_score: float = 0.0
+    max_contradiction_score: float = 0.0
+    strongest_support: Optional[VerifiedEvidencePassage] = None
+    strongest_contradiction: Optional[VerifiedEvidencePassage] = None
+    unique_chunk_ids: List[uuid.UUID] = Field(default_factory=list)
+    unique_document_ids: List[uuid.UUID] = Field(default_factory=list)
+    unique_chunk_count: int = 0
+    unique_document_count: int = 0
+    total_segments_evaluated: int = 0
+    context_divergence: Optional[ClaimContextDivergence] = None
+    explanation: str = ""
+    error_message: Optional[str] = None
+
+
+class RAGClaimVerificationSummary(BaseModel):
+    """Overall NLI semantic verification readiness and per-claim verification outcomes."""
+
+    enabled: bool
+    verifier_status: str = Field(
+        ...,
+        description="One of: uninitialized, ready, failed, disabled",
+    )
+    is_ready: bool
+    model_name: Optional[str] = None
+    model_revision: Optional[str] = None
+    verification_latency_ms: float = 0.0
+    total_claims: int = 0
+    status_counts: Dict[str, int] = Field(default_factory=dict)
+    claims: List[RAGClaimVerificationItem] = Field(default_factory=list)
+    error_message: Optional[str] = None
+
+
 class RAGDiagnostics(BaseModel):
     """Granular latency and resource profiling across the full RAG pipeline."""
 
@@ -103,6 +174,7 @@ class RAGDiagnostics(BaseModel):
     context_building_ms: float
     inference_latency_ms: float
     citation_validation_ms: float
+    claim_verification_ms: float = 0.0
     total_latency_ms: float
     evidence_chunks_retrieved: int
     evidence_chunks_selected: int
@@ -124,6 +196,7 @@ class RAGQueryResponse(BaseModel):
     retrieval_metadata: RetrievalMetadata
     generation_metadata: RAGGenerationMetadata
     diagnostics: RAGDiagnostics
+    claim_verification: Optional[RAGClaimVerificationSummary] = None
 
 
 class RAGHealthResponse(BaseModel):

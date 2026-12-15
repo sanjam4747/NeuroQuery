@@ -24,6 +24,10 @@ from app.schemas.rag import (
     RAGGenerationMetadata,
     RAGDiagnostics,
     RAGHealthResponse,
+    VerifiedEvidencePassage,
+    ClaimContextDivergence,
+    RAGClaimVerificationItem,
+    RAGClaimVerificationSummary,
 )
 
 __all__ = [
@@ -49,5 +53,9 @@ __all__ = [
     "RAGGenerationMetadata",
     "RAGDiagnostics",
     "RAGHealthResponse",
+    "VerifiedEvidencePassage",
+    "ClaimContextDivergence",
+    "RAGClaimVerificationItem",
+    "RAGClaimVerificationSummary",
 ]
 

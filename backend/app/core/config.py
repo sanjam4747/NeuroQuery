@@ -1,7 +1,7 @@
 """Centralized application configuration management via pydantic-settings."""
 
 from pathlib import Path
-from typing import Any, List, Union
+from typing import Any, List, Optional, Union
 from pydantic import AnyHttpUrl, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -99,6 +99,50 @@ class Settings(BaseSettings):
     RAG_MAX_EVIDENCE_CHUNKS: int = 5      # Top reranked passages selected for context
     RAG_SIMILARITY_OVERLAP_THRESHOLD: float = 0.85  # Deduplication cutoff for redundant passages
     RAG_ENABLE_STRUCTURED_OUTPUT: bool = True
+
+    # Claim Verification & NLI Settings (Phase 6.1)
+    ENABLE_CLAIM_VERIFICATION: bool = True
+    NLI_MODEL_NAME: str = "cross-encoder/nli-deberta-v3-small"
+    NLI_MODEL_REVISION: Optional[str] = "fa2804872c3b4bd748f38c0185cc85775361e735"
+    NLI_DEVICE: str = "cpu"  # Strictly CPU to eliminate GPU VRAM contention with LLM generation
+    NLI_BATCH_SIZE: int = 16
+    NLI_MAX_SEQUENCE_LENGTH: int = 512
+    NLI_MAX_CONCURRENT_REQUESTS: int = 2
+    NLI_ENTAILMENT_THRESHOLD: float = 0.60
+    NLI_CONTRADICTION_THRESHOLD: float = 0.50
+    PYTORCH_CPU_THREADS: int = 4
+    PYTORCH_INTEROP_THREADS: int = 2
+
+    @field_validator("NLI_ENTAILMENT_THRESHOLD", "NLI_CONTRADICTION_THRESHOLD")
+    @classmethod
+    def validate_nli_thresholds(cls, v: float) -> float:
+        if not (0.0 <= v <= 1.0):
+            raise ValueError(f"NLI threshold must be between 0.0 and 1.0 inclusive, got {v}")
+        return v
+
+    @field_validator(
+        "PYTORCH_CPU_THREADS",
+        "PYTORCH_INTEROP_THREADS",
+        "NLI_BATCH_SIZE",
+        "NLI_MAX_SEQUENCE_LENGTH",
+        "NLI_MAX_CONCURRENT_REQUESTS",
+    )
+    @classmethod
+    def validate_positive_integers(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError(f"Setting must be greater than or equal to 1, got {v}")
+        return v
+
+    @field_validator("NLI_DEVICE")
+    @classmethod
+    def validate_nli_device(cls, v: str) -> str:
+        clean = v.strip().lower()
+        if clean != "cpu":
+            raise ValueError(
+                f"NLI_DEVICE must be strictly 'cpu' to reserve GPU resources for Ollama LLM inference; got '{v}'. "
+                f"'cuda' and 'auto' are explicitly rejected for claim verification."
+            )
+        return clean
 
 
 

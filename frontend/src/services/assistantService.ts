@@ -33,12 +33,84 @@ export interface RAGGenerationMetadata {
   generation_latency_ms: number;
 }
 
+export type VerificationStatus =
+  | 'entailed'
+  | 'contradicted'
+  | 'conflicting_evidence'
+  | 'neutral'
+  | 'insufficient_evidence'
+  | 'unverified';
+
+export type NLIServiceStatus =
+  | 'uninitialized'
+  | 'ready'
+  | 'failed'
+  | 'disabled';
+
+export interface VerifiedEvidencePassage {
+  premise: string;
+  entailment_score: number;
+  contradiction_score: number;
+  neutral_score: number;
+  chunk_id?: string | null;
+  document_id?: string | null;
+  filename?: string | null;
+  segment_index?: number;
+  total_segments?: number;
+  char_start?: number | null;
+  char_end?: number | null;
+  page_start?: number | null;
+  page_end?: number | null;
+  metadata_json?: Record<string, unknown> | null;
+}
+
+export interface ClaimContextDivergence {
+  detected: boolean;
+  differing_categories: string[];
+  support_markers: Record<string, unknown>;
+  contradiction_markers: Record<string, unknown>;
+  differences: Record<string, unknown>;
+  note?: string | null;
+}
+
+export interface RAGClaimVerificationItem {
+  claim_id?: string | null;
+  claim_text: string;
+  status: VerificationStatus | string;
+  max_support_score?: number | null;
+  max_contradiction_score?: number | null;
+  strongest_support?: VerifiedEvidencePassage | null;
+  strongest_contradiction?: VerifiedEvidencePassage | null;
+  unique_chunk_ids?: string[];
+  unique_document_ids?: string[];
+  unique_chunk_count?: number;
+  unique_document_count?: number;
+  total_segments_evaluated?: number;
+  context_divergence?: ClaimContextDivergence | null;
+  explanation?: string;
+  error_message?: string | null;
+}
+
+export interface RAGClaimVerificationSummary {
+  enabled: boolean;
+  verifier_status: NLIServiceStatus | string;
+  is_ready: boolean;
+  model_name?: string | null;
+  model_revision?: string | null;
+  verification_latency_ms?: number | null;
+  total_claims: number;
+  status_counts: Record<string, number>;
+  claims: RAGClaimVerificationItem[];
+  error_message?: string | null;
+}
+
 export interface RAGDiagnostics {
   query_validation_ms: number;
   retrieval_latency_ms: number;
   context_building_ms: number;
   inference_latency_ms: number;
   citation_validation_ms: number;
+  claim_verification_ms?: number | null;
   total_latency_ms: number;
   evidence_chunks_retrieved: number;
   evidence_chunks_selected: number;
@@ -68,6 +140,7 @@ export interface RAGQueryResponse {
   retrieval_metadata: RetrievalMetadata;
   generation_metadata: RAGGenerationMetadata;
   diagnostics: RAGDiagnostics;
+  claim_verification?: RAGClaimVerificationSummary | null;
 }
 
 export interface RAGHealthResponse {

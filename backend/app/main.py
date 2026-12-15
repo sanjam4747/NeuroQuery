@@ -22,6 +22,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Database Target: %s", settings.sanitized_database_url)
     logger.info("Allowed CORS Origins: %s", settings.BACKEND_CORS_ORIGINS)
 
+    # Configure PyTorch CPU threading limits centrally and transparently
+    from app.core.torch_threads import configure_pytorch_threads
+    thread_diag = configure_pytorch_threads()
+    logger.info(
+        "PyTorch CPU Threading initialized: requested [intra=%d, inter=%d], applied [intra=%s, inter=%s] (inter_applied=%s)",
+        thread_diag.requested_cpu_threads,
+        thread_diag.requested_interop_threads,
+        thread_diag.applied_cpu_threads,
+        thread_diag.applied_interop_threads,
+        thread_diag.interop_success,
+    )
+
     yield
 
     # Shutdown actions

@@ -25,6 +25,7 @@ import type {
   RAGQueryResponse,
   RAGHealthResponse,
 } from '../services/assistantService';
+import { ClaimVerificationPanel } from '../components/ClaimVerificationPanel';
 import { documentService } from '../services/documentService';
 import type { DocumentItem } from '../types';
 
@@ -56,6 +57,7 @@ export const AssistantPage: React.FC = () => {
 
   // Expanded score details per chunk
   const [expandedChunkId, setExpandedChunkId] = useState<string | null>(null);
+  const [highlightedChunkId, setHighlightedChunkId] = useState<string | null>(null);
 
   // Fetch pipeline status and document list on mount
   const fetchStatus = useCallback(async () => {
@@ -87,6 +89,7 @@ export const AssistantPage: React.FC = () => {
     setHasSearched(true);
     setRagResponse(null);
     setSelectedCitationId(null);
+    setHighlightedChunkId(null);
 
     try {
       if (enableRAG) {
@@ -179,6 +182,17 @@ export const AssistantPage: React.FC = () => {
   const toggleExpand = (chunkId: string) => {
     setExpandedChunkId((prev) => (prev === chunkId ? null : chunkId));
   };
+
+  const handleInspectChunk = (chunkId: string) => {
+    setHighlightedChunkId(chunkId);
+    setExpandedChunkId(chunkId);
+    const el = document.getElementById(`evidence-passage-${chunkId}`);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
+  const availableChunkIds = new Set(results.map((r) => r.chunk_id));
 
   const sampleQueries = [
     'pgvector HNSW index parameters and cosine similarity',
@@ -393,7 +407,11 @@ export const AssistantPage: React.FC = () => {
             </div>
 
             {showDiagnostics && (
-              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 text-xs grid grid-cols-2 sm:grid-cols-5 gap-2 font-mono">
+              <div
+                className={`p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 text-xs grid grid-cols-2 ${
+                  ragResponse.diagnostics.claim_verification_ms != null ? 'sm:grid-cols-6' : 'sm:grid-cols-5'
+                } gap-2 font-mono`}
+              >
                 <div>
                   <span className="text-slate-400 block text-[10px]">Validation</span>
                   <strong>{ragResponse.diagnostics.query_validation_ms} ms</strong>
@@ -414,6 +432,12 @@ export const AssistantPage: React.FC = () => {
                   <span className="text-slate-400 block text-[10px]">Citations</span>
                   <strong>{ragResponse.diagnostics.citation_validation_ms} ms</strong>
                 </div>
+                {ragResponse.diagnostics.claim_verification_ms != null && (
+                  <div>
+                    <span className="text-slate-400 block text-[10px]">Verification</span>
+                    <strong>{ragResponse.diagnostics.claim_verification_ms} ms</strong>
+                  </div>
+                )}
               </div>
             )}
 
@@ -449,6 +473,13 @@ export const AssistantPage: React.FC = () => {
               </div>
             )}
           </div>
+
+          {/* Phase 6.1: Claim-Level Semantic Verification */}
+          <ClaimVerificationPanel
+            verification={ragResponse.claim_verification}
+            availableChunkIds={availableChunkIds}
+            onInspectChunk={handleInspectChunk}
+          />
 
           {/* Factual Claims List */}
           {ragResponse.claims.length > 0 && (
@@ -544,7 +575,12 @@ export const AssistantPage: React.FC = () => {
               {results.map((res) => (
                 <div
                   key={res.chunk_id}
-                  className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm space-y-3"
+                  id={`evidence-passage-${res.chunk_id}`}
+                  className={`p-5 rounded-2xl border bg-white dark:bg-slate-900 shadow-sm space-y-3 transition ${
+                    highlightedChunkId === res.chunk_id
+                      ? 'border-indigo-400 ring-2 ring-indigo-500/20 dark:border-indigo-500'
+                      : 'border-slate-200 dark:border-slate-800'
+                  }`}
                 >
                   <div className="flex items-center justify-between text-xs pb-2 border-b border-slate-100 dark:border-slate-800">
                     <div className="flex items-center gap-2">

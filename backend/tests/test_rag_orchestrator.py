@@ -1,6 +1,8 @@
 """Integration tests for RAGOrchestrator pipeline."""
 
 import uuid
+from unittest.mock import MagicMock
+import numpy as np
 import pytest
 from sqlalchemy.orm import Session
 from app.models.chunk import Chunk
@@ -8,6 +10,11 @@ from app.models.document import Document
 from app.schemas.rag import RAGQueryRequest
 from app.services.llm.mock_provider import MockLLMProvider
 from app.services.rag.orchestrator import RAGOrchestrator
+from app.services.rag.semantic_verifier import (
+    ClaimVerifierService,
+    NLIClassIndexMap,
+    NLIServiceStatus,
+)
 
 
 @pytest.fixture
@@ -47,7 +54,23 @@ async def test_rag_orchestrator_success(test_db: Session, rag_test_corpus):
     """Verify full end-to-end RAG question answering pipeline."""
     doc, chunk = rag_test_corpus
     mock_provider = MockLLMProvider()
-    orchestrator = RAGOrchestrator(llm_provider=mock_provider)
+
+    mock_verifier = ClaimVerifierService()
+    mock_verifier._status = NLIServiceStatus.READY
+    mock_verifier._device = "cpu"
+    mock_verifier._class_map = NLIClassIndexMap(contradiction_idx=0, entailment_idx=1, neutral_idx=2)
+    mock_tok = MagicMock()
+    mock_tok.return_value = {"input_ids": [1, 2, 3], "offset_mapping": [(0, 4), (5, 9), (10, 14)]}
+    mock_tok.encode.return_value = [1, 2, 3]
+    mock_verifier._tokenizer = mock_tok
+    mock_model = MagicMock()
+    mock_model.predict.return_value = np.array([[0.05, 0.90, 0.05]], dtype=np.float32)
+    mock_verifier._model = mock_model
+
+    orchestrator = RAGOrchestrator(
+        llm_provider=mock_provider,
+        claim_verifier_service=mock_verifier,
+    )
 
     req = RAGQueryRequest(
         question="What embedding model and dimension does NeuroQuery use?",

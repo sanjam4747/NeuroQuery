@@ -2,26 +2,38 @@
 
 import asyncio
 import time
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 import uuid
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.logging import logger
 from app.schemas.rag import (
+    ClaimContextDivergence,
     RAGCitationItem,
     RAGClaimItem,
+    RAGClaimVerificationItem,
+    RAGClaimVerificationSummary,
     RAGDiagnostics,
     RAGGenerationMetadata,
     RAGQueryRequest,
     RAGQueryResponse,
+    VerifiedEvidencePassage,
 )
-from app.schemas.retrieval import RetrievalMetadata, RetrievalQueryRequest
+from app.schemas.retrieval import RetrievalMetadata, RetrievalQueryRequest, RetrievedChunkResult
 from app.services.llm.base import GenerationConfig, LLMProvider
 from app.services.llm.factory import get_llm_provider
-from app.services.rag.citation_validator import CitationValidator, ValidatedCitation
+from app.services.rag.citation_validator import CitationValidator, ValidatedCitation, ValidatedClaim
 from app.services.rag.context_builder import ContextBuilder, context_builder, estimate_token_count
 from app.services.rag.prompt_builder import PromptBuilder
+from app.services.rag.semantic_verifier import (
+    ClaimVerificationResult,
+    ClaimVerifierService,
+    NLIPairPrediction,
+    NLIServiceStatus,
+    VerificationStatus,
+    get_claim_verifier_service,
+)
 from app.services.retrieval import retrieval_service
 
 
@@ -35,22 +47,294 @@ class RAGOrchestrator:
     5. Grounded Prompt Construction with Prompt-Injection Defenses
     6. LLM Inference via Provider Abstraction
     7. Structured Output Parsing and Citation Verification
-    8. Diagnostic Profiling and Response Assembly
+    8. Claim-Level Semantic Verification (NLI)
+    9. Diagnostic Profiling and Response Assembly
     """
 
     def __init__(
         self,
         llm_provider: Optional[LLMProvider] = None,
         context_builder_service: Optional[ContextBuilder] = None,
+        claim_verifier_service: Optional[ClaimVerifierService] = None,
     ):
         self._custom_provider = llm_provider
         self._context_builder = context_builder_service or context_builder
+        self._custom_claim_verifier = claim_verifier_service
 
     def get_provider(self) -> LLMProvider:
         """Returns the active or injected LLM provider."""
         if self._custom_provider:
             return self._custom_provider
         return get_llm_provider()
+
+    def get_claim_verifier(self) -> ClaimVerifierService:
+        """Returns the injected or global singleton ClaimVerifierService."""
+        if self._custom_claim_verifier is not None:
+            return self._custom_claim_verifier
+        return get_claim_verifier_service()
+
+    @staticmethod
+    def _to_verified_passage(pred: Optional[NLIPairPrediction]) -> Optional[VerifiedEvidencePassage]:
+        """Converts an internal NLIPairPrediction into the API-safe VerifiedEvidencePassage schema."""
+        if pred is None:
+            return None
+        pair = pred.pair
+        return VerifiedEvidencePassage(
+            premise=pair.premise,
+            entailment_score=float(pred.entailment_prob),
+            contradiction_score=float(pred.contradiction_prob),
+            neutral_score=float(pred.neutral_prob),
+            chunk_id=pair.chunk_id,
+            document_id=pair.document_id,
+            filename=pair.filename,
+            segment_index=pair.segment_index,
+            total_segments=pair.total_segments,
+            char_start=pair.char_start,
+            char_end=pair.char_end,
+            page_start=pair.page_start,
+            page_end=pair.page_end,
+            metadata_json=pair.metadata_json,
+        )
+
+    @classmethod
+    def _to_claim_verification_item(cls, res: ClaimVerificationResult) -> RAGClaimVerificationItem:
+        """Converts an internal ClaimVerificationResult into an API-safe RAGClaimVerificationItem."""
+        div_schema = None
+        if res.context_divergence is not None:
+            div_schema = ClaimContextDivergence(
+                detected=res.context_divergence.detected,
+                differing_categories=list(res.context_divergence.differing_categories),
+                support_markers=res.context_divergence.support_markers,
+                contradiction_markers=res.context_divergence.contradiction_markers,
+                differences=res.context_divergence.differences,
+                note=res.context_divergence.note,
+            )
+
+        return RAGClaimVerificationItem(
+            claim_id=res.claim_id,
+            claim_text=res.claim_text,
+            status=res.status.value,
+            max_support_score=float(res.max_support_score),
+            max_contradiction_score=float(res.max_contradiction_score),
+            strongest_support=cls._to_verified_passage(res.strongest_support),
+            strongest_contradiction=cls._to_verified_passage(res.strongest_contradiction),
+            unique_chunk_ids=list(res.unique_chunk_ids),
+            unique_document_ids=list(res.unique_document_ids),
+            unique_chunk_count=len(res.unique_chunk_ids),
+            unique_document_count=len(res.unique_document_ids),
+            total_segments_evaluated=len(res.all_predictions),
+            context_divergence=div_schema,
+            explanation=res.explanation,
+            error_message=res.error_message,
+        )
+
+    @staticmethod
+    def _build_unverified_items(
+        claims: List[ValidatedClaim],
+        explanation: str,
+        error_message: str,
+    ) -> List[RAGClaimVerificationItem]:
+        """Builds explicit UNVERIFIED outcomes while preserving cited provenance."""
+        items: List[RAGClaimVerificationItem] = []
+        for idx, claim in enumerate(claims):
+            chunk_ids = list(dict.fromkeys(c.chunk_id for c in claim.citations))
+            doc_ids = list(dict.fromkeys(c.document_id for c in claim.citations))
+            items.append(
+                RAGClaimVerificationItem(
+                    claim_id=f"C{idx + 1}",
+                    claim_text=claim.claim_text,
+                    status=VerificationStatus.UNVERIFIED.value,
+                    max_support_score=0.0,
+                    max_contradiction_score=0.0,
+                    strongest_support=None,
+                    strongest_contradiction=None,
+                    unique_chunk_ids=chunk_ids,
+                    unique_document_ids=doc_ids,
+                    unique_chunk_count=len(chunk_ids),
+                    unique_document_count=len(doc_ids),
+                    total_segments_evaluated=0,
+                    context_divergence=None,
+                    explanation=explanation,
+                    error_message=error_message,
+                )
+            )
+        return items
+
+    @staticmethod
+    def _compute_status_counts(items: List[RAGClaimVerificationItem]) -> Dict[str, int]:
+        counts: Dict[str, int] = {}
+        for item in items:
+            counts[item.status] = counts.get(item.status, 0) + 1
+        return counts
+
+    async def _verify_claims(
+        self,
+        claims: List[ValidatedClaim],
+        retrieved_chunks: List[RetrievedChunkResult],
+    ) -> tuple[RAGClaimVerificationSummary, float]:
+        """
+        Runs claim-level NLI verification over validated claims and their cited passages.
+        Preserves Phase 5 outputs even if verification is disabled or fails.
+        """
+        verif_start = time.perf_counter()
+        verifier = self.get_claim_verifier()
+
+        # Feature flag disabled: do NOT load model or run inference
+        if not settings.ENABLE_CLAIM_VERIFICATION or not verifier.is_enabled:
+            msg = "Claim verification is disabled (ENABLE_CLAIM_VERIFICATION=False)."
+            unverified_items = self._build_unverified_items(
+                claims=claims,
+                explanation="Claim verification is disabled in configuration.",
+                error_message=msg,
+            )
+            latency_ms = (time.perf_counter() - verif_start) * 1000
+            return (
+                RAGClaimVerificationSummary(
+                    enabled=False,
+                    verifier_status=NLIServiceStatus.DISABLED.value,
+                    is_ready=False,
+                    model_name=verifier.model_name,
+                    model_revision=verifier.model_revision,
+                    verification_latency_ms=round(latency_ms, 2),
+                    total_claims=len(unverified_items),
+                    status_counts=self._compute_status_counts(unverified_items),
+                    claims=unverified_items,
+                    error_message=msg,
+                ),
+                latency_ms,
+            )
+
+        # Empty claim set (e.g. abstention or claimless response): do NOT load model unnecessarily
+        if not claims:
+            latency_ms = (time.perf_counter() - verif_start) * 1000
+            is_failed = verifier.status == NLIServiceStatus.FAILED
+            return (
+                RAGClaimVerificationSummary(
+                    enabled=True,
+                    verifier_status=verifier.status.value,
+                    is_ready=verifier.is_ready,
+                    model_name=verifier.model_name,
+                    model_revision=verifier.model_revision,
+                    verification_latency_ms=round(latency_ms, 2),
+                    total_claims=0,
+                    status_counts={},
+                    claims=[],
+                    error_message=verifier._load_error if is_failed else None,
+                ),
+                latency_ms,
+            )
+
+        # Verifier previously failed to initialize: return UNVERIFIED explicitly
+        if verifier.status == NLIServiceStatus.FAILED:
+            err_msg = verifier._load_error or "Claim verifier model initialization previously failed."
+            logger.error("Skipping claim verification because verifier is in FAILED state: %s", err_msg)
+            unverified_items = self._build_unverified_items(
+                claims=claims,
+                explanation=f"Claim verification unavailable: service initialization failed ({err_msg}).",
+                error_message=err_msg,
+            )
+            latency_ms = (time.perf_counter() - verif_start) * 1000
+            return (
+                RAGClaimVerificationSummary(
+                    enabled=True,
+                    verifier_status=NLIServiceStatus.FAILED.value,
+                    is_ready=False,
+                    model_name=verifier.model_name,
+                    model_revision=verifier.model_revision,
+                    verification_latency_ms=round(latency_ms, 2),
+                    total_claims=len(unverified_items),
+                    status_counts=self._compute_status_counts(unverified_items),
+                    claims=unverified_items,
+                    error_message=err_msg,
+                ),
+                latency_ms,
+            )
+
+        # Map chunk metadata from retrieved_chunks so context divergence markers are retained
+        chunk_meta_map: Dict[uuid.UUID, Dict[str, Any]] = {
+            c.chunk_id: c.metadata_json for c in retrieved_chunks if getattr(c, "metadata_json", None)
+        }
+
+        claims_payload: List[Dict[str, Any]] = []
+        for idx, claim in enumerate(claims):
+            evidence_list = []
+            for cit in claim.citations:
+                evidence_list.append(
+                    {
+                        "text": cit.text_snippet,
+                        "chunk_id": cit.chunk_id,
+                        "document_id": cit.document_id,
+                        "filename": cit.filename,
+                        "page_start": cit.page_start,
+                        "page_end": cit.page_end,
+                        "metadata_json": chunk_meta_map.get(cit.chunk_id),
+                    }
+                )
+            claims_payload.append(
+                {
+                    "claim_id": f"C{idx + 1}",
+                    "claim_text": claim.claim_text,
+                    "evidence": evidence_list,
+                }
+            )
+
+        try:
+            results = await asyncio.to_thread(
+                verifier.verify_claims,
+                claims_payload,
+                raise_on_failure=False,
+            )
+            items = [self._to_claim_verification_item(r) for r in results]
+            unverified_errors = [it.error_message for it in items if it.status == VerificationStatus.UNVERIFIED.value and it.error_message]
+            summary_err = unverified_errors[0] if unverified_errors else None
+            if summary_err:
+                logger.warning("Claim verification returned UNVERIFIED outcome(s): %s", summary_err)
+
+            latency_ms = (time.perf_counter() - verif_start) * 1000
+            return (
+                RAGClaimVerificationSummary(
+                    enabled=True,
+                    verifier_status=verifier.status.value,
+                    is_ready=verifier.is_ready,
+                    model_name=verifier.model_name,
+                    model_revision=verifier.model_revision,
+                    verification_latency_ms=round(latency_ms, 2),
+                    total_claims=len(items),
+                    status_counts=self._compute_status_counts(items),
+                    claims=items,
+                    error_message=summary_err,
+                ),
+                latency_ms,
+            )
+
+        except Exception as exc:
+            logger.error(
+                "Claim verification failed unexpectedly; preserving Phase 5 answer and returning UNVERIFIED claims: %s",
+                exc,
+                exc_info=True,
+            )
+            err_msg = str(exc)
+            unverified_items = self._build_unverified_items(
+                claims=claims,
+                explanation=f"Claim verification failed during execution: {err_msg}",
+                error_message=err_msg,
+            )
+            latency_ms = (time.perf_counter() - verif_start) * 1000
+            return (
+                RAGClaimVerificationSummary(
+                    enabled=True,
+                    verifier_status=verifier.status.value,
+                    is_ready=verifier.is_ready,
+                    model_name=verifier.model_name,
+                    model_revision=verifier.model_revision,
+                    verification_latency_ms=round(latency_ms, 2),
+                    total_claims=len(unverified_items),
+                    status_counts=self._compute_status_counts(unverified_items),
+                    claims=unverified_items,
+                    error_message=err_msg,
+                ),
+                latency_ms,
+            )
 
     async def answer_question(
         self,
@@ -94,6 +378,10 @@ class RAGOrchestrator:
 
         # Fast-Path: Early Abstention if zero candidates found in the corpus
         if not retrieved_chunks:
+            claim_verification, verif_latency_ms = await self._verify_claims(
+                claims=[],
+                retrieved_chunks=[],
+            )
             total_time_ms = (time.perf_counter() - overall_start) * 1000
             provider = self.get_provider()
             logger.info("Zero retrieval candidates found for question '%s'. Returning early abstention.", question[:30])
@@ -104,6 +392,7 @@ class RAGOrchestrator:
                 context_building_ms=0.0,
                 inference_latency_ms=0.0,
                 citation_validation_ms=0.0,
+                claim_verification_ms=round(verif_latency_ms, 2),
                 total_latency_ms=round(total_time_ms, 2),
                 evidence_chunks_retrieved=0,
                 evidence_chunks_selected=0,
@@ -132,6 +421,7 @@ class RAGOrchestrator:
                 retrieval_metadata=retrieval_response.retrieval_metadata,
                 generation_metadata=gen_meta,
                 diagnostics=diagnostics,
+                claim_verification=claim_verification,
             )
 
         # Step 3: Evidence Selection, Deduplication, and Token-Aware Context Engineering
@@ -149,6 +439,10 @@ class RAGOrchestrator:
 
         # If context budget could accommodate zero evidence
         if not context_result.sources:
+            claim_verification, verif_latency_ms = await self._verify_claims(
+                claims=[],
+                retrieved_chunks=retrieved_chunks,
+            )
             total_time_ms = (time.perf_counter() - overall_start) * 1000
             provider = self.get_provider()
             logger.warning("Context builder selected 0 sources due to budget limit for question '%s'", question[:30])
@@ -159,6 +453,7 @@ class RAGOrchestrator:
                 context_building_ms=round(ctx_latency_ms, 2),
                 inference_latency_ms=0.0,
                 citation_validation_ms=0.0,
+                claim_verification_ms=round(verif_latency_ms, 2),
                 total_latency_ms=round(total_time_ms, 2),
                 evidence_chunks_retrieved=len(retrieved_chunks),
                 evidence_chunks_selected=0,
@@ -187,6 +482,7 @@ class RAGOrchestrator:
                 retrieval_metadata=retrieval_response.retrieval_metadata,
                 generation_metadata=gen_meta,
                 diagnostics=diagnostics,
+                claim_verification=claim_verification,
             )
 
         # Step 4: Grounded Prompt Construction
@@ -226,6 +522,12 @@ class RAGOrchestrator:
             result=validation_res,
         )
         cit_latency_ms = (time.perf_counter() - cit_start) * 1000
+
+        # Step 6.5: Claim-Level Semantic Verification (NLI)
+        claim_verification, verif_latency_ms = await self._verify_claims(
+            claims=validation_res.claims,
+            retrieved_chunks=retrieved_chunks,
+        )
 
         total_latency_ms = (time.perf_counter() - overall_start) * 1000
 
@@ -267,6 +569,7 @@ class RAGOrchestrator:
             context_building_ms=round(ctx_latency_ms, 2),
             inference_latency_ms=round(inf_latency_ms, 2),
             citation_validation_ms=round(cit_latency_ms, 2),
+            claim_verification_ms=round(verif_latency_ms, 2),
             total_latency_ms=round(total_latency_ms, 2),
             evidence_chunks_retrieved=len(retrieved_chunks),
             evidence_chunks_selected=len(context_result.sources),
@@ -295,6 +598,7 @@ class RAGOrchestrator:
             retrieval_metadata=retrieval_response.retrieval_metadata,
             generation_metadata=gen_meta,
             diagnostics=diagnostics,
+            claim_verification=claim_verification,
         )
 
 

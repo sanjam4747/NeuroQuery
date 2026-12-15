@@ -376,4 +376,158 @@ describe('AssistantPage Search Integration', () => {
     expect(screen.getByText(/contains no evidence regarding Mars soil recipes/i)).toBeInTheDocument();
     expect(screen.getByText(/No retrieved document contains information related to Mars soil recipes/i)).toBeInTheDocument();
   });
+
+  it('renders Phase 6.1 claim verification summary, breakdown latency, and expandable evidence in AssistantPage', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(assistantService, 'ask').mockResolvedValueOnce({
+      question: 'How does hybrid search work?',
+      answer: 'Hybrid search blends dense search with BM25 [S1].',
+      is_answered: true,
+      claims: [
+        {
+          claim_text: 'Hybrid search blends dense search with BM25.',
+          citation_ids: ['S1'],
+          citations: [
+            {
+              source_id: 'S1',
+              chunk_id: 'chunk-hybrid-1',
+              document_id: 'doc-123',
+              filename: 'pgvector_guide.pdf',
+              page_start: 2,
+              page_end: 2,
+              text_snippet: 'Hybrid retrieval combines dense semantic vectors with BM25.',
+              dense_score: 0.9,
+              bm25_score: 11.2,
+              rrf_score: 0.032,
+              reranker_score: 5.5,
+              final_rank: 1,
+            },
+          ],
+          is_supported: true,
+        },
+      ],
+      citations: [
+        {
+          source_id: 'S1',
+          chunk_id: 'chunk-hybrid-1',
+          document_id: 'doc-123',
+          filename: 'pgvector_guide.pdf',
+          page_start: 2,
+          page_end: 2,
+          text_snippet: 'Hybrid retrieval combines dense semantic vectors with BM25.',
+          dense_score: 0.9,
+          bm25_score: 11.2,
+          rrf_score: 0.032,
+          reranker_score: 5.5,
+          final_rank: 1,
+        },
+      ],
+      evidence_sources: [
+        {
+          source_id: 'S1',
+          chunk_id: 'chunk-hybrid-1',
+          document_id: 'doc-123',
+          filename: 'pgvector_guide.pdf',
+          page_start: 2,
+          page_end: 2,
+          text_snippet: 'Hybrid retrieval combines dense semantic vectors with BM25.',
+          dense_score: 0.9,
+          bm25_score: 11.2,
+          rrf_score: 0.032,
+          reranker_score: 5.5,
+          final_rank: 1,
+        },
+      ],
+      insufficient_evidence_reason: null,
+      invalid_citation_ids: [],
+      retrieval_metadata: {
+        dense_candidates: 5,
+        bm25_candidates: 4,
+        fused_candidates: 6,
+        reranked_candidates: 5,
+        returned_results: 1,
+        reranking_enabled: true,
+        latency_ms: 40.0,
+      },
+      generation_metadata: {
+        provider: 'ollama',
+        model: 'qwen2.5:1.5b-instruct',
+        generation_latency_ms: 120.0,
+      },
+      diagnostics: {
+        query_validation_ms: 0.5,
+        retrieval_latency_ms: 40.0,
+        context_building_ms: 1.0,
+        inference_latency_ms: 120.0,
+        citation_validation_ms: 0.4,
+        claim_verification_ms: 68.5,
+        total_latency_ms: 230.4,
+        evidence_chunks_retrieved: 5,
+        evidence_chunks_selected: 1,
+        context_tokens_used: 180,
+      },
+      claim_verification: {
+        enabled: true,
+        verifier_status: 'ready',
+        is_ready: true,
+        model_name: 'cross-encoder/nli-deberta-v3-small',
+        model_revision: 'fa2804872c3b4bd748f38c0185cc85775361e735',
+        verification_latency_ms: 68.5,
+        total_claims: 1,
+        status_counts: { entailed: 1 },
+        claims: [
+          {
+            claim_id: 'C1',
+            claim_text: 'Hybrid search blends dense search with BM25.',
+            status: 'entailed',
+            max_support_score: 0.96,
+            max_contradiction_score: 0.01,
+            strongest_support: {
+              premise: 'Hybrid retrieval combines dense semantic vectors with BM25.',
+              entailment_score: 0.96,
+              contradiction_score: 0.01,
+              neutral_score: 0.03,
+              chunk_id: 'chunk-hybrid-1',
+              document_id: 'doc-123',
+              filename: 'pgvector_guide.pdf',
+              segment_index: 0,
+              total_segments: 1,
+              char_start: 0,
+              char_end: 58,
+              page_start: 2,
+              page_end: 2,
+            },
+            strongest_contradiction: null,
+            unique_chunk_count: 1,
+            unique_document_count: 1,
+            total_segments_evaluated: 1,
+            context_divergence: null,
+            explanation: 'Claim is entailed by evidence.',
+          },
+        ],
+      },
+    });
+
+    render(<AssistantPage />);
+
+    const input = screen.getByPlaceholderText(/Enter natural-language query/i);
+    await user.type(input, 'How does hybrid search work?');
+    await user.click(screen.getByRole('button', { name: /search/i }));
+
+    expect(await screen.findByText('Claim-Level Semantic Verification')).toBeInTheDocument();
+    expect(screen.getByText('Enabled & Ready')).toBeInTheDocument();
+    expect(screen.getByText('Entailed: 1')).toBeInTheDocument();
+
+    // Check Diagnostics Breakdown includes Verification latency
+    await user.click(screen.getByRole('button', { name: /Breakdown/i }));
+    expect(screen.getByText('Verification')).toBeInTheDocument();
+    expect(screen.getAllByText('68.5 ms').length).toBeGreaterThanOrEqual(2);
+
+    // Inspect evidence and jump to retrieved chunk
+    await user.click(screen.getByRole('button', { name: /Inspect Evidence/i }));
+    expect(screen.getByText('Strongest Supporting Evidence')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Jump to Passage/i }));
+    // Jumping expands technical scores for matching chunk-hybrid-1
+    expect(screen.getByText('Dense Semantic')).toBeInTheDocument();
+  });
 });
